@@ -16,9 +16,9 @@ SOURCES=[
  dict(id='stadt',name='Stadt Lörrach',url='https://loerrach.bewerbung.dvvbw.de/index',pattern=r'/\d+[^/]*/de/job\.html',hosts=['loerrach.bewerbung.dvvbw.de']),
  dict(id='weil',name='Stadt Weil am Rhein',url='https://www.mein-check-in.de/weil-am-rhein/start',pattern=r'/weil-am-rhein/position-\d+|/weil-am-rhein(?:/[^?]*)?\?position=\d+',hosts=['www.mein-check-in.de']),
  dict(id='polizei',name='Polizei Lörrach / Weil am Rhein',url='https://ppfreiburg.polizei-bw.de/',pattern=r'/stellenangebote/[^/?#]+',hosts=['ppfreiburg.polizei-bw.de'],local=True),
- dict(id='bund',name='Bundespolizei Lörrach / Weil am Rhein',url='https://karriere.bund.de/die-bundesverwaltung/behoerden-und-organisationen/bundespolizei/72',pattern=r'/arbeiten-bei-uns/stellenangebote/[^/]+/\d+',hosts=['karriere.bund.de'],local=True),
+ dict(id='bund',name='Bundespolizei Lörrach / Weil am Rhein',url='https://www.komm-zur-bundespolizei.de/verstaerkung/stellenmarkt',pattern=r'/verstaerkung/job/[0-9a-f]+/?$',hosts=['www.komm-zur-bundespolizei.de'],local=True),
 ]
-BUND_DIRECT=dict(id='bund',name='Bundespolizei Lörrach / Weil am Rhein',url='https://www.komm-zur-bundespolizei.de/verstaerkung/stellenmarkt',pattern=r'/verstaerkung/job/[0-9a-f]+/?$',hosts=['www.komm-zur-bundespolizei.de'],local=True)
+BUND_DIRECT=next(s for s in SOURCES if s['id']=='bund')
 A16=re.compile(r'(?<![\w])A[\s.-]*16(?![\w])',re.I)
 GRADE=re.compile(r'\b(?:A|B|E(?:G)?)\s*\d{1,2}\b',re.I)
 # Amtsbezeichnungen are strong clues, not proof of the advertised post's grade.
@@ -289,23 +289,16 @@ def scan_source(src, test_keyword=None):
             failed+=1; warnings.append(f'{url}: {e}'); print(f'  [FEHLER] {url}: {e}',flush=True)
     return jobs,dict(id=src['id'],name=src['name'],url=src['url'],status='partial' if warnings else 'checked',discovered=len(candidates),checked=checked,matched=len(jobs),skipped=skipped,failed=failed,portal_count=expected_count,titles=titles,notes=list(dict.fromkeys(warnings)))
 def bund_pagination(page, base, portal):
-    """Use published pager links only; retain query strings and hashes."""
+    """Follow only published Bundespolizei Stellenmarkt pagination links."""
     for a in page.select('a[href]'):
         url=urldefrag(urljoin(base,a['href']))[0]; p=urlsplit(url)
         if p.scheme!='https' or p.netloc not in portal['hosts']: continue
-        keys={k.casefold() for k,v in parse_qsl(p.query)}
-        if portal is BUND_DIRECT:
-            # Only the real Drupal pager; sorting headers point to a broken
-            # /stellenmarkt route and multiply requests across each page.
-            if p.path.rstrip('/') != '/verstaerkung/stellenmarkt': continue
-            pairs=parse_qsl(p.query,keep_blank_values=True)
-            if len(pairs)!=1 or pairs[0][0]!='page' or not re.fullmatch(r'[0-9]+',pairs[0][1]): continue
-            number=int(pairs[0][1])
-            url=portal['url'] + (f'?page={number}' if number else '')
-        else:
-            if p.path.rstrip('/')!=urlsplit(portal['url']).path.rstrip('/'): continue
-            if not any(k.endswith('[page]') or k=='page' for k in keys): continue
-        yield url
+        # Only the real Drupal pager; sorting links multiply requests.
+        if p.path.rstrip('/') != '/verstaerkung/stellenmarkt': continue
+        pairs=parse_qsl(p.query,keep_blank_values=True)
+        if len(pairs)!=1 or pairs[0][0]!='page' or not re.fullmatch(r'[0-9]+',pairs[0][1]): continue
+        number=int(pairs[0][1])
+        yield portal['url'] + (f'?page={number}' if number else '')
 
 def bund_discover(portal):
     queue=[portal['url']]; visited=set(); found={}; notes=[]; expected=None
@@ -332,54 +325,54 @@ def bund_discover(portal):
     return found,notes,expected
 
 def bund_title(page,label):
-    generic=re.compile(r'^(?:stellenmarkt der bundespolizei|bundespolizei|stellenangebote|stellenanzeige|stellenausschreibung|jetzt lesen|kurzinfo|tätigkeitsprofil|anforderungsprofil)$',re.I)
+    """Extract the actual vacancy heading, not the site's navigation."""
+    generic=re.compile(r'^(?:main navigation|navigation|hauptnavigation|menü|stellenmarkt(?: der bundespolizei)?|bundespolizei|stellenangebote|stellenanzeige|stellenausschreibung|stellenprofil\.?|jetzt lesen|details(?: ansehen)?|kurzinfo|tätigkeitsprofil|anforderungsprofil|was wir bieten|hinweise|kontakt|online[- ]bewerbung|zurück zum stellenmarkt)$',re.I)
+    def usable(value):
+        value=' '.join(value.replace('\u00ad','').split())
+        return value if value and not generic.fullmatch(value) else ''
     if page:
-        for h in page.select('h1,h2,h3'):
-            title=h.get_text(' ',strip=True)
-            if title and not generic.fullmatch(title): return title
-    return label if label and not generic.fullmatch(label) else ''
+        # The actual site renders the precise job title in h3.job__head.
+        for heading in page.select('.job__head'):
+            title=usable(heading.get_text(' ',strip=True))
+            if title: return title
+        if page.title:
+            title=usable(re.sub(r'\s*\|\s*Bundespolizei\s*$', '',page.title.get_text(' ',strip=True),flags=re.I))
+            if title: return title
+    # Listing rows contain job title + work schedule + location + deadline.
+    # Remove metadata when the expected complete row format is present.
+    label=re.sub(r'\s+(?:Vollzeit|Teilzeit)(?:\s*/\s*(?:Vollzeit|Teilzeit))?\s+.+?\s+\d{1,2}\.\d{1,2}\.\d{4}\s*$','',label or '',flags=re.I)
+    title=usable(label)
+    if title: return title
+    if page:
+        for heading in page.select('main h1,main h2,main h3,[role="main"] h1,[role="main"] h2,[role="main"] h3'):
+            if heading.find_parent(['nav','header','footer','aside']): continue
+            if any('visually-hidden' in (node.get('class') or []) or node.get('aria-hidden')=='true' for node in [heading,*heading.parents]): continue
+            title=usable(heading.get_text(' ',strip=True))
+            if title: return title
+    return ''
 
 def scan_bund(src,test_keyword=None):
-    direct,notes,_=bund_discover(BUND_DIRECT)
-    federal,extra,expected=bund_discover(src); notes.extend(extra)
-    # Count distinct URLs, not claimed unique vacancies across the two portals.
-    candidates={**direct,**federal}; jobs=[]; titles=[]; checked=failed=skipped=0
-    direct_cache={}; matched_urls=set(); duplicates=0
+    # The official Bundespolizei Stellenmarkt contains nearly all vacancies
+    # observed on the redundant federal publication portal. Scan it directly.
+    candidates,notes,expected=bund_discover(src)
+    jobs=[]; titles=[]; checked=failed=skipped=0
     for i,(url,label) in enumerate(candidates.items(),1):
         print(f'  [{i}/{len(candidates)}] Abruf: {url}',flush=True)
         started=time.monotonic()
         try:
             page,body=get(url); title=bund_title(page,label)
-            if url in federal: body=re.split(r'Weitere passende Stellenangebote',body,maxsplit=1,flags=re.I)[0]
             if not title or len(body.strip())<150: raise RuntimeError('Anzeige ohne lesbaren Titel oder ausreichenden Text')
-            original=url
-            if url in direct: direct_cache[url]=(title,body)
-            # Federal descriptions often only point to the official police advertisement.
-            if url in federal and page:
-                refs=links(page,url,BUND_DIRECT)
-                if refs:
-                    original=next(iter(refs))
-                    try:
-                        if original in direct_cache: detail_title,detail_body=direct_cache[original]
-                        else:
-                            detail,detail_body=get(original); detail_title=bund_title(detail,title)
-                            if not detail_title or len(detail_body.strip())<150: raise RuntimeError('Originalanzeige nicht lesbar')
-                            direct_cache[original]=(detail_title,detail_body)
-                        title=detail_title; body+=' '+detail_body
-                    except Exception as e:
-                        notes.append(f'Originalanzeige {original}: {e}'); original=url
-            item=classify(title,body,src,original,test_keyword=test_keyword)
+            item=classify(title,body,src,url,test_keyword=test_keyword)
             checked+=1
             outcome='TREFFER' if item else 'kein Treffer'
-            if item and original not in matched_urls: jobs.append(item); matched_urls.add(original)
-            elif item: outcome='Duplikat'; duplicates+=1
+            if item: jobs.append(item)
             else: skipped+=1
             titles.append(dict(title=title,url=url,outcome=outcome))
             print(f'  [{outcome}] {title} ({time.monotonic()-started:.1f} s)',flush=True)
         except Exception as e:
             failed+=1; notes.append(f'{url}: {e}'); print(f'  [FEHLER] {url}: {e}',flush=True)
     print(f'  Bundespolizei: {len(candidates)} Links entdeckt, {checked} geprüft, {len(jobs)} Treffer, {failed} Fehler',flush=True)
-    return jobs,dict(id=src['id'],name=src['name'],url=src['url'],status='partial' if notes or not candidates else 'checked',discovered=len(candidates),checked=checked,matched=len(jobs),skipped=skipped,failed=failed,portal_count=expected,duplicates=duplicates,titles=titles,notes=list(dict.fromkeys(notes)))
+    return jobs,dict(id=src['id'],name=src['name'],url=src['url'],status='partial' if notes or not candidates else 'checked',discovered=len(candidates),checked=checked,matched=len(jobs),skipped=skipped,failed=failed,portal_count=expected,duplicates=0,titles=titles,notes=list(dict.fromkeys(notes)))
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--test-keyword',help='Stichwortsuche im Titel (ODER, ähnliche Wortformen) einschließlich regulärer A16-Treffer'); parser.add_argument('--source', choices=[s['id'] for s in SOURCES], help='Nur ausgewählte Quelle prüfen'); args=parser.parse_args()

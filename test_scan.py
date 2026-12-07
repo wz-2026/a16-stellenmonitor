@@ -1,5 +1,5 @@
 import unittest
-from scan import classify, SOURCES,links,normalize,scan_source
+from scan import classify, SOURCES,links,normalize,scan_source,bund_title,bund_pagination,BUND_DIRECT
 from unittest.mock import patch
 from bs4 import BeautifulSoup
 class Tests(unittest.TestCase):
@@ -67,5 +67,49 @@ class Tests(unittest.TestCase):
   with patch('scan.get',side_effect=[(listing,'2 offene Stellen'),(BeautifulSoup('<h1>Stellenausschreibung</h1>','html.parser'),body),RuntimeError('Nicht erreichbar')]):
    jobs,status=scan_source(src,'Bundesfreiwilligendienst')
   self.assertEqual((status['discovered'],status['checked'],status['matched'],status['failed']),(2,1,1,1))
+  self.assertEqual(status['status'],'partial')
+ def test_bund_title_uses_job_heading(self):
+  page=BeautifulSoup('<title>Ausbildung Koch/Köchin (m/w/d) | Bundespolizei</title><nav><h2 class="visually-hidden">Main navigation</h2></nav><main id="main-content"><h2>Stellenmarkt der Bundespolizei</h2><div class="job"><h3 class="job__head">Ausbildung Koch/Köchin (m/w/d)</h3><h4>Kurzinfo</h4></div><h3>Online-Bewerbung</h3></main>','html.parser')
+  self.assertEqual(bund_title(page,'Ausbildung Koch/Köchin (m/w/d) Vollzeit Deggendorf 29.01.2027'),'Ausbildung Koch/Köchin (m/w/d)')
+ def test_bund_title_fallbacks(self):
+  page=BeautifulSoup('<nav><h2>Main navigation</h2></nav><title>Amtsleiterin | Bundespolizei</title>','html.parser')
+  self.assertEqual(bund_title(page,'Details ansehen'),'Amtsleiterin')
+  empty=BeautifulSoup('<nav><h2>Main navigation</h2></nav><main><h2>Stellenmarkt der Bundespolizei</h2><h3>Online-Bewerbung</h3></main>','html.parser')
+  self.assertEqual(bund_title(empty,'Jetzt lesen'),'')
+  self.assertEqual(bund_title(empty,'Fachbereichsleiterin Vollzeit / Teilzeit Lörrach 30.12.2026'),'Fachbereichsleiterin')
+ def test_bund_pagination_direct_only(self):
+  p=BeautifulSoup('<a href="?page=0">1</a><a href="?page=1">2</a><a href="?page=2">3</a><a href="?page=1&sort_by=title">Sort</a><a href="/stellenmarkt?page=1">Broken</a><a href="https://karriere.bund.de/die-bundesverwaltung/behoerden-und-organisationen/bundespolizei/72?page=1">Other portal</a>','html.parser')
+  base=BUND_DIRECT['url']
+  self.assertEqual(list(bund_pagination(p,base,BUND_DIRECT)),[base,base+'?page=1',base+'?page=2'])
+ def test_bund_direct_only_combined_and_default(self):
+  src=SOURCES[-1]; base=src['url']; job1='https://www.komm-zur-bundespolizei.de/verstaerkung/job/aa11'; job2='https://www.komm-zur-bundespolizei.de/verstaerkung/job/bb22'
+  self.assertIs(src,BUND_DIRECT)
+  self.assertEqual(src['hosts'],['www.komm-zur-bundespolizei.de'])
+  self.assertEqual(base,'https://www.komm-zur-bundespolizei.de/verstaerkung/stellenmarkt')
+  listing=BeautifulSoup(f'<a href="{job1}">Sachbearbeitung Vollzeit Lörrach 31.12.2027</a><a href="{job2}">Auszubildende Vollzeit München 31.12.2027</a><a href="https://karriere.bund.de/arbeiten-bei-uns/stellenangebote/unrelated/12345">Other portal</a>','html.parser')
+  body='Eine öffentliche Stellenausschreibung. '*8
+  def detail(title): return BeautifulSoup(f'<nav><h2>Main navigation</h2></nav><main><h2>Stellenmarkt der Bundespolizei</h2><h3 class="job__head">{title}</h3></main>','html.parser')
+  def fixture(url):
+   if url==base:return listing,'2 offene Stellen'
+   if url==job1:return detail('Sachbearbeitung'),body+' Besoldung A16, Dienstort Lörrach'
+   if url==job2:return detail('Auszubildende'),body+' A15 München'
+   raise AssertionError('Unexpected request: '+url)
+  with patch('scan.get',side_effect=fixture) as fetch:
+   jobs,status=scan_source(src,'ausbildung')
+  self.assertEqual([x.args[0] for x in fetch.call_args_list],[base,job1,job2])
+  self.assertEqual({j['title'] for j in jobs},{'Sachbearbeitung','Auszubildende'})
+  self.assertEqual((status['discovered'],status['checked'],status['matched'],status['skipped'],status['failed'],status['duplicates']),(2,2,2,0,0,0))
+  self.assertEqual(status['url'],base)
+  self.assertEqual(status['status'],'checked')
+  with patch('scan.get',side_effect=fixture):
+   jobs,status=scan_source(src)
+  self.assertEqual([j['title'] for j in jobs],['Sachbearbeitung'])
+  self.assertEqual((status['checked'],status['matched'],status['skipped']),(2,1,1))
+ def test_bund_direct_failure_counts(self):
+  src=BUND_DIRECT; job='https://www.komm-zur-bundespolizei.de/verstaerkung/job/aa11'
+  listing=BeautifulSoup(f'<a href="{job}">Stelle</a>','html.parser')
+  with patch('scan.get',side_effect=[(listing,'1 offene Stellen'),RuntimeError('Nicht erreichbar')]):
+   jobs,status=scan_source(src)
+  self.assertEqual((status['discovered'],status['checked'],status['matched'],status['failed']),(1,0,0,1))
   self.assertEqual(status['status'],'partial')
 if __name__=='__main__':unittest.main()
