@@ -1,0 +1,16 @@
+# One free Python web service; no paid resources.
+services:
+  - type: web
+    name: a16-stellenmonitor
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 cloud_app:application
+    healthCheckPath: /healthz
+    envVars:
+      - key: A16_SECRET_KEY
+        generateValue: true
+      - key: A16_APP_PASSWORD
+        sync: false

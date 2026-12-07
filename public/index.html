@@ -134,6 +134,7 @@ function render() {
 async function readResults(which) {
     const file = which==='keyword'?'results-keyword.json':'results.json';
     const r = await fetch(file,{cache:'no-store'});
+    if(r.status===401) { location.assign('/login'); throw Error('Bitte anmelden.'); }
     if(r.status===404) return null;
     if(!r.ok) throw Error('Suchdaten nicht erreichbar. Gegebenenfalls wird ein älterer Stand angezeigt.');
     const result=await r.json();
@@ -169,6 +170,54 @@ async function switchMode(which, preloadKeyword = false) {
         render();
     }
 }
+async function scanStatus() {
+    const response = await fetch('/api/scan/status',{cache:'no-store'});
+    if(response.status===401) { location.assign('/login'); throw Error('Bitte anmelden.'); }
+    if(response.status===404) return null; // Local development server uses synchronous searches.
+    if(!response.ok) throw Error('Suchstatus nicht erreichbar.');
+    return response.json();
+}
+async function waitForScan(jobId) {
+    const deadline=Date.now()+31*60*1000;
+    let failures=0;
+    while(Date.now()<deadline) {
+        let status;
+        try {
+            status=await scanStatus();
+            failures=0;
+        } catch(e) {
+            if(++failures>=4) throw e;
+            await new Promise(resolve=>setTimeout(resolve,3000));
+            continue;
+        }
+        if(!status || status.job_id!==jobId) throw Error('Der Suchlauf ist nicht mehr verfügbar. Bitte erneut suchen.');
+        if(status.status==='finished') return;
+        if(status.status==='error') throw Error(status.error||'Suchlauf fehlgeschlagen.');
+        await new Promise(resolve=>setTimeout(resolve,2500));
+    }
+    throw Error('Der Suchlauf dauert zu lange. Bitte später erneut öffnen.');
+}
+async function finishScan(which, jobId) {
+    if(jobId) await waitForScan(jobId);
+    const result=await readResults(which);
+    if(!result) throw Error('Der Suchlauf hat keine neuen Suchdaten geliefert.');
+    cache[which]=result;
+    message='';
+}
+async function resumeScan() {
+    let active;
+    try { active=await scanStatus(); } catch { return; }
+    if(busy || !active || active.status!=='running') return;
+    mode=active.mode;
+    if(mode==='keyword') $('keyword-input').value=active.keyword||'';
+    busy=true;
+    message='Neue Stellensuche läuft. Bitte warten.';
+    render();
+    try { await finishScan(mode, active.job_id); }
+    catch(e) { message=e.message||'Suchlauf fehlgeschlagen.'; }
+    finally { busy=false; render(); }
+}
+
 async function rescan() {
     if(busy) return;
     const which=mode;
@@ -188,15 +237,22 @@ async function rescan() {
             headers:{'X-A16-Scan':'1','Content-Type':'application/json'},
             body:JSON.stringify(which==='keyword'?{mode:which,keyword}:{mode:which})
         });
-        if(!response.ok) {
+        if(response.status===401) { location.assign('/login'); throw Error('Bitte anmelden.'); }
+        if(response.status===202) {
+            const job=await response.json();
+            await finishScan(which,job.job_id);
+        } else if(response.status===409) {
+            const active=await response.json();
+            if(active.job_id && active.mode===which && (which==='a16'||active.keyword===keyword)) {
+                await finishScan(which,active.job_id);
+            } else throw Error(active.error||'Suchlauf läuft bereits.');
+        } else if(!response.ok) {
             let reason='Suchlauf fehlgeschlagen.';
             try { reason=(await response.json()).error||reason; } catch {}
             throw Error(reason);
+        } else {
+            await finishScan(which);
         }
-        const result=await readResults(which);
-        if(!result) throw Error('Der Suchlauf hat keine neuen Suchdaten geliefert.');
-        cache[which]=result;
-        message='';
     } catch(e) {
         message=e.message||'Suchlauf fehlgeschlagen.';
     } finally {
@@ -208,7 +264,7 @@ $('mode-a16').onclick=()=>switchMode('a16');
 $('mode-keyword').onclick=()=>switchMode('keyword');
 $('refresh').onclick=rescan;
 $('keyword-form').onsubmit=e=>{e.preventDefault();rescan()};
-switchMode('a16',true);
+switchMode('a16',true).then(resumeScan);
 if('serviceWorker'in navigator&&location.protocol!=='file:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 
 </script></body></html>
