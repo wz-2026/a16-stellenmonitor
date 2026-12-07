@@ -142,8 +142,14 @@ class CloudApp:
         return supplied in (None, "", self.origin)
 
     def _login(self, env, start):
-        if not self._same_origin(env):
-            return self._json(start, 403, {"error": "Zugriff verweigert."})
+        # Safari may hide the Origin for a genuine form navigation. Accept a
+        # hidden origin only here, with the existing signed token + cookie
+        # validation below; never relax the scan API's origin checks.
+        origin = env.get("HTTP_ORIGIN")
+        fetch_site = env.get("HTTP_SEC_FETCH_SITE")
+        if ((not self._same_origin(env) and origin != "null")
+                or fetch_site not in (None, "", "same-origin", "none")):
+            return self._login_page(start, "Anmeldung konnte nicht überprüft werden. Bitte erneut anmelden.", 403)
         try:
             form = parse_qs(self._body(env).decode("utf-8"), max_num_fields=4)
             token = form.get("token", [""])[0]
@@ -263,7 +269,7 @@ class CloudApp:
                 return self._login_page(start)
             if method == "POST":
                 return self._login(env, start)
-            return self._response(start, 405)
+            return self._login_page(start, "Bitte erneut anmelden.", 405)
         if not self._valid_token(self._cookie_value(env, "a16_session"), "session"):
             if method == "GET" and path in ("/", "/index.html"):
                 return self._redirect(start, "/login")
