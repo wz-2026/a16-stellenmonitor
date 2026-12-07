@@ -1,0 +1,17 @@
+# Local Python environment and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local configuration and backups
+.env
+.env.*
+!.env.example
+dd/
+
+# Generated scan results and temporary writes
+public/results.json
+public/results-keyword.json
+public/results.tmp
+public/results-keyword.tmp

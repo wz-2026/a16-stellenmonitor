@@ -1,0 +1,214 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#123a35"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><title>A16 Stellenmonitor</title><style>
+:root{color-scheme:light dark;--bg:#f4f6f3;--card:#fff;--ink:#172e2a;--muted:#60716c;--line:#dce4df;--accent:#176353;--soft:#e6f3ed}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif}header{background:#123a35;color:white;padding:calc(24px + env(safe-area-inset-top)) 24px 28px}header div,main{max-width:780px;margin:auto}h1{font-size:30px;letter-spacing:-1px;margin:6px 0}header p{margin:0;color:#b9d8cd}small,.muted{color:var(--muted)}header small{color:#c3dfd4;letter-spacing:2px;font-weight:700}main{padding:20px 16px 45px}section{margin-bottom:24px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin:10px 0}.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.stats .card{margin:0}.num{font-size:31px;font-weight:750;line-height:1.2}h2{font-size:19px;margin:0 0 8px}h3{font-size:17px;margin:8px 0}button,select{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 12px;min-height:44px}button.primary{background:#176353;color:white;border:0;font-weight:650}button:disabled{opacity:.6}a{color:var(--accent);font-weight:600;overflow-wrap:anywhere}.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:20px;padding:4px 9px;background:var(--soft);color:var(--accent)}.warn{color:#98600c}.status{border-top:1px solid var(--line);padding:12px 0}.status:first-of-type{border:0}.status p{margin:4px 0}.notice{border-left:4px solid #bd8d3c}details{font-size:14px;color:var(--muted)}@media(prefers-color-scheme:dark){:root{--bg:#101b19;--card:#1b2926;--ink:#e7f2ed;--muted:#a3b7af;--line:#354740;--accent:#8ad6be;--soft:#243e35}.warn{color:#e5b968}}
+
+[hidden]{display:none!important}
+.mode-tabs{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.mode-tab{font-weight:650;color:var(--muted);border:1px solid var(--line);background:var(--card);padding:9px 12px;text-align:left}
+.mode-tab[aria-pressed="true"]{color:var(--accent);border-color:var(--accent);background:var(--soft)}
+.mode-tab #total,.mode-tab #keyword-count{font-weight:750}
+.mode-tab:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#keyword-form{margin-top:14px}
+#keyword-form label{display:block;font-weight:650;margin-bottom:6px}
+#keyword-input{font:inherit;width:100%;color:var(--ink);border:1px solid var(--line);background:var(--card);padding:11px 12px;border-radius:10px}
+#keyword-form small{display:block;margin-top:5px}
+#last{margin-top:8px}
+#jobs .result-entry{padding:14px 0;border-top:1px solid var(--line)}
+#jobs .result-entry:first-of-type{border-top:0;padding-top:0}
+#jobs .result-entry:last-child{padding-bottom:0}
+#jobs p{margin:6px 0}
+#jobs .result-message{margin:0 0 12px}
+#jobs .result-message:last-child{margin:0}
+@media(max-width:480px){.mode-tabs{flex:1 1 100%}}
+</style></head><body><header><div><h1>A16 Stellenmonitor</h1><p>Landkreis, Städte und Polizei - Lörrach und Weil am Rhein</p></div></header><main>
+<section>
+  <div class="row">
+    <div class="mode-tabs" role="group" aria-label="Suchmodus">
+      <button type="button" class="mode-tab" id="mode-a16" aria-pressed="true">A16 Stellenangebote<span id="total"> · — Treffer</span></button>
+      <button type="button" class="mode-tab" id="mode-keyword" aria-pressed="false">Stichwortsuche<span id="keyword-count"> · — Treffer</span></button>
+    </div>
+    <button id="refresh" type="button" class="primary">Aktualisieren</button>
+  </div>
+  <div id="last" class="muted">Noch kein Suchlauf</div>
+  <form id="keyword-form" hidden>
+    <input id="keyword-input" type="search" placeholder="z. B. Sachbearbeiter" maxlength="120" autocomplete="off">
+  </form>
+  <div id="jobs" class="card" aria-live="polite">Noch keine Suchdaten vorhanden.</div>
+</section>
+<section><h2>Überwachte Quellen</h2><div class="card" id="sources"></div></section><section class="card"><h2>Installation & Datenschutz</h2><p>Safari → Teilen → Zum Home-Bildschirm. Die Suche läuft auf dem Server, nicht im Hintergrund auf dem iPhone. „Aktualisieren“ startet einen neuen A16-Suchlauf. Die Stichwortsuche startet eine separate Suche.</p><small>Keine Registrierung bei den Behörden. Keine Tracker in dieser App. Öffentliche Server können IP-Adressen protokollieren. Interne Ausschreibungen sind nicht erfasst. Originalanzeige immer prüfen.</small></section></main><script>
+
+const $ = id => document.getElementById(id);
+const EMPTY = 'Keine Treffer in dieser Ansicht. Interne und nicht erfasste Anzeigen bleiben unberücksichtigt.';
+const cache = {a16: null, keyword: null};
+let mode = 'a16';
+let busy = false;
+let message = '';
+
+function node(tag, text, cls) {
+    const n = document.createElement(tag);
+    if (text !== undefined) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+}
+function link(url, label) {
+    const n = node('a',label);
+    try {
+        const u = new URL(url);
+        if (u.protocol === 'https:') n.href = u.href;
+    } catch {}
+    n.target = '_blank';
+    n.rel = 'noopener noreferrer';
+    return n;
+}
+function updateControls() {
+    $('mode-a16').setAttribute('aria-pressed', String(mode === 'a16'));
+    $('mode-keyword').setAttribute('aria-pressed', String(mode === 'keyword'));
+    $('keyword-form').hidden = mode !== 'keyword';
+    for (const id of ['mode-a16','mode-keyword','refresh','keyword-input']) $(id).disabled = busy;
+    $('refresh').textContent = busy ? 'Bitte warten …' : (mode === 'keyword' ? 'Suchen' : 'Aktualisieren');
+}
+function renderResults() {
+    const data = cache[mode];
+    const jobs = data?.jobs || [];
+    const box = $('jobs');
+    box.replaceChildren();
+    if (message) box.append(node('p', message, 'result-message muted'));
+    if (!jobs.length) {
+        if (!message) box.append(node('p',data?.scanned_at ? EMPTY : (mode === 'keyword' ? 'Geben Sie ein Stichwort ein, um Stellenangebote zu suchen.' : 'Noch keine Suchdaten vorhanden.'),'result-message muted'));
+        return;
+    }
+    if (mode === 'a16') box.append(node('p', 'Besoldung und Dienstort bitte im Original prüfen.', 'result-message muted'));
+    for (const j of jobs) {
+        const c = node('article', undefined, 'result-entry');
+        const matched = Array.isArray(j.keyword_matches) ? j.keyword_matches.map(m => m.term + (m.quality === 'direct' ? '' : ' (ähnlich)')).join(', ') : '';
+        const a16Match = mode === 'a16' || j.a16_match === true;
+        const a16Grade = j.kind === 'a16' ? j.grade : 'Prüfhinweis · ' + j.grade;
+        const grade = a16Match
+            ? (a16Grade + (mode === 'keyword' && matched ? ' · Stichwort: '+matched : ''))
+            : ('Stichworttreffer' + (matched ? ' · '+matched : ''));
+        c.append(node('span', grade, 'tag'), node('h3',j.title));
+        if (!a16Match) {
+            c.append(node('p',j.authority,'muted'),node('p','Dienstort, Besoldung und Bewerbungsfrist im Original prüfen.'));
+        } else {
+            c.append(node('p',j.authority+' · '+j.location,'muted'),node('p','Bewerbungsfrist: '+(j.deadline||'Nicht erkannt')),node('p',j.summary));
+            if (j.location_review) c.append(node('p','Dienstort im Original verifizieren.','warn'));
+        }
+        if (mode === 'keyword' && j.keyword_title && j.keyword_title !== j.title) c.append(node('p','Listentitel: '+j.keyword_title,'muted'));
+        c.append(link(j.url,'Originalanzeige öffnen ↗'));
+        box.append(c);
+    }
+}
+function renderSources() {
+    const data=cache[mode];
+    const fallback=cache[mode==='a16'?'keyword':'a16'];
+    const sources=data?.sources || (fallback?.sources||[]).map(s=>({name:s.name,url:s.url,status:'pending'}));
+    const sb=$('sources');
+    sb.replaceChildren();
+    if (!sources.length) sb.append(node('p','Noch keine Suchdaten vorhanden.','muted'));
+    for(const s of sources) {
+        const c=node('div',undefined,'status'), r=node('div',undefined,'row');
+        const status=({pending:'Ausstehend',checked:'Geprüft',partial:s.discovered>0&&s.checked*10>s.discovered*9?'Geprüft':'Teilweise',error:'Fehler'})[s.status]||'Unbekannt';
+        r.append(node('strong',s.name),node('span',status,'tag'));
+        c.append(r,node('p',`${s.discovered??'—'} entdeckt · ${s.matched??'—'} Treffer`,'muted'),link(s.url,'Portal öffnen ↗'));
+        if(s.titles?.length){
+            const d=node('details');d.append(node('summary','Geprüfte Anzeigentitel'));
+            for(const t of s.titles){const p=node('p',t.outcome+' · ');p.append(link(t.url,t.title));d.append(p)}
+            c.append(d);
+        }
+        if(s.notes?.length){
+            const d=node('details');d.append(node('summary','Technische Hinweise'));
+            for(const n of s.notes)d.append(node('p',n));
+            c.append(d);
+        }
+        sb.append(c);
+    }
+}
+function render() {
+    const data = cache[mode];
+    $('total').textContent=cache.a16?.scanned_at?' · '+(cache.a16.jobs||[]).length+' Treffer':' · — Treffer';
+    $('keyword-count').textContent=cache.keyword?.scanned_at?' · '+(cache.keyword.jobs||[]).length+' Treffer':' · — Treffer';
+    $('last').textContent=data?.scanned_at?'Letzter Suchlauf: '+new Date(data.scanned_at).toLocaleString('de-DE',{timeZone:'Europe/Berlin'})+(mode==='keyword'?' · Stichwort: '+data.test_keyword:''):'Noch kein Suchlauf';
+    updateControls();
+    renderResults();
+    renderSources();
+}
+async function readResults(which) {
+    const file = which==='keyword'?'results-keyword.json':'results.json';
+    const r = await fetch(file,{cache:'no-store'});
+    if(r.status===404) return null;
+    if(!r.ok) throw Error('Suchdaten nicht erreichbar. Gegebenenfalls wird ein älterer Stand angezeigt.');
+    const result=await r.json();
+    // Never mistake a legacy CLI keyword test stored in results.json for A16 results.
+    if(which==='a16' && result.test_keyword) {
+        if (!cache.keyword) cache.keyword=result;
+        return null;
+    }
+    if(which==='keyword' && !result.test_keyword) return null;
+    return result;
+}
+async function switchMode(which, preloadKeyword = false) {
+    if(busy) return;
+    mode=which;
+    busy=true;
+    message='';
+    render();
+    try {
+        const result=await readResults(which);
+        if(result) cache[which]=result;
+        else if(which==='a16') cache.a16=null;
+        if(preloadKeyword) {
+            try {
+                const previousKeyword = await readResults('keyword');
+                if(previousKeyword) cache.keyword=previousKeyword;
+            } catch {}
+        }
+        if(which==='keyword' && cache.keyword?.test_keyword && !$('keyword-input').value) $('keyword-input').value=cache.keyword.test_keyword;
+    } catch(e) {
+        message=e.message||'Suchdaten nicht erreichbar.';
+    } finally {
+        busy=false;
+        render();
+    }
+}
+async function rescan() {
+    if(busy) return;
+    const which=mode;
+    const keyword=$('keyword-input').value.trim();
+    if(which==='keyword' && !keyword) {
+        message='Bitte geben Sie ein Stichwort ein.';
+        render();
+        $('keyword-input').focus();
+        return;
+    }
+    busy=true;
+    message='Neue Stellensuche läuft. Bitte warten.';
+    render();
+    try {
+        const response=await fetch('/api/scan',{
+            method:'POST',
+            headers:{'X-A16-Scan':'1','Content-Type':'application/json'},
+            body:JSON.stringify(which==='keyword'?{mode:which,keyword}:{mode:which})
+        });
+        if(!response.ok) {
+            let reason='Suchlauf fehlgeschlagen.';
+            try { reason=(await response.json()).error||reason; } catch {}
+            throw Error(reason);
+        }
+        const result=await readResults(which);
+        if(!result) throw Error('Der Suchlauf hat keine neuen Suchdaten geliefert.');
+        cache[which]=result;
+        message='';
+    } catch(e) {
+        message=e.message||'Suchlauf fehlgeschlagen.';
+    } finally {
+        busy=false;
+        render();
+    }
+}
+$('mode-a16').onclick=()=>switchMode('a16');
+$('mode-keyword').onclick=()=>switchMode('keyword');
+$('refresh').onclick=rescan;
+$('keyword-form').onsubmit=e=>{e.preventDefault();rescan()};
+switchMode('a16',true);
+if('serviceWorker'in navigator&&location.protocol!=='file:') navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+</script></body></html>
