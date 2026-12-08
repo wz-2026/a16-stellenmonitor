@@ -17,6 +17,7 @@ SOURCES=[
  dict(id='weil',name='Stadt Weil am Rhein',url='https://www.mein-check-in.de/weil-am-rhein/start',pattern=r'/weil-am-rhein/position-\d+|/weil-am-rhein(?:/[^?]*)?\?position=\d+',hosts=['www.mein-check-in.de']),
  dict(id='polizei',name='Polizei Lörrach / Weil am Rhein',url='https://ppfreiburg.polizei-bw.de/',pattern=r'/stellenangebote/[^/?#]+',hosts=['ppfreiburg.polizei-bw.de'],local=True),
  dict(id='bund',name='Bundespolizei Lörrach / Weil am Rhein',url='https://www.komm-zur-bundespolizei.de/verstaerkung/stellenmarkt',pattern=r'/verstaerkung/job/[0-9a-f]+/?$',hosts=['www.komm-zur-bundespolizei.de'],local=True),
+ dict(id='bw',name='Karriereportal Baden-Württemberg',url='https://karriere.baden-wuerttemberg.de/de/startseite/stellenanzeigen',api='https://karriere.baden-wuerttemberg.de/api/job-search',hosts=['karriere.baden-wuerttemberg.de']),
 ]
 BUND_DIRECT=next(s for s in SOURCES if s['id']=='bund')
 A16=re.compile(r'(?<![\w])A[\s.-]*16(?![\w])',re.I)
@@ -156,12 +157,18 @@ def title_hint(title, text=''):
 LOC=re.compile(r'\b(?:Lörrach|Loerrach|Weil\s+am\s+Rhein)\b',re.I)
 DEADLINE=re.compile(r'(?:Bewerbungsfrist|Bewerbungsschluss|bewerben\s+Sie\s+sich\s+bis|Bewerbung\s+bis)\s*[:\-]?\s*(\d{1,2}\.\s*\d{1,2}\.\s*\d{4})',re.I)
 robots={}; last={}
-def get(url, _redirects=0):
+def get(url, _redirects=0, *, json_response=False):
     p=urlsplit(url); host=p.netloc
     if p.scheme!='https': raise ValueError('Nur HTTPS erlaubt')
     if host not in robots:
         rp=RobotFileParser(); ru=f'https://{host}/robots.txt'; rp.set_url(ru)
         r=requests.get(ru,headers={'User-Agent':AGENT},timeout=12,allow_redirects=False)
+        # Follow the BW portal's canonical same-origin robots.txt redirect.
+        if host=='karriere.baden-wuerttemberg.de' and r.status_code in (301,302,307,308):
+            dest=urljoin(ru,r.headers.get('Location',''))
+            if urlsplit(dest).scheme!='https' or urlsplit(dest).netloc!=host:
+                raise RuntimeError('robots.txt: unzulässige Weiterleitung')
+            r=requests.get(dest,headers={'User-Agent':AGENT},timeout=12,allow_redirects=False)
         if r.status_code==404: rp.parse([])
         elif r.status_code==200: rp.parse(r.text.splitlines())
         else: raise RuntimeError(f'robots.txt nicht prüfbar ({r.status_code})')
@@ -174,11 +181,12 @@ def get(url, _redirects=0):
         if 300<=r.status_code<400:
             dest=urljoin(url,r.headers.get('Location',''))
             if _redirects>=5 or urlsplit(dest).netloc!=host or urlsplit(dest).scheme!='https': raise RuntimeError('Weiterleitung: Quelle manuell prüfen')
-            return get(dest,_redirects+1)
+            return get(dest,_redirects+1,json_response=json_response)
         r.raise_for_status(); data=bytearray()
         for chunk in r.iter_content(65536):
             data.extend(chunk)
             if len(data)>8_000_000: raise RuntimeError('Datei zu groß')
+        if json_response: return json.loads(bytes(data))
         if 'pdf' in r.headers.get('Content-Type','').lower() or urlsplit(url).path.lower().endswith('.pdf'):
             return None,' '.join(page.extract_text() or '' for page in PdfReader(io.BytesIO(data)).pages[:25])
         # Prefer valid UTF-8; otherwise let HTTP/meta charset guide decoding.
@@ -242,6 +250,7 @@ def classify(title, text, src, url, test_keyword=None, *, a16_title=None):
 
 def scan_source(src, test_keyword=None):
     if src['id']=='bund': return scan_bund(src,test_keyword)
+    if src['id']=='bw': return scan_bw(src,test_keyword)
     soup, text=get(src['url']); candidates=links(soup,src['url'],src); warnings=[]; jobs=[]; checked=0; failed=0; skipped=0; titles=[]
     if not candidates: warnings.append('Keine Anzeigenlinks erkannt; Portalstruktur manuell prüfen')
     expected_count=None
@@ -373,6 +382,72 @@ def scan_bund(src,test_keyword=None):
             failed+=1; notes.append(f'{url}: {e}'); print(f'  [FEHLER] {url}: {e}',flush=True)
     print(f'  Bundespolizei: {len(candidates)} Links entdeckt, {checked} geprüft, {len(jobs)} Treffer, {failed} Fehler',flush=True)
     return jobs,dict(id=src['id'],name=src['name'],url=src['url'],status='partial' if notes or not candidates else 'checked',discovered=len(candidates),checked=checked,matched=len(jobs),skipped=skipped,failed=failed,portal_count=expected,duplicates=0,titles=titles,notes=list(dict.fromkeys(notes)))
+
+
+def bw_classify(row, src, test_keyword=None):
+    title, location, department, compensation = (
+        ' '.join(str(row.get(key) or '').split())
+        for key in ('title','location','department','compensation_short'))
+    # This portal uses explicit structured salary AND location, not title hints.
+    a16 = bool(A16.search(compensation) and LOC.search(location))
+    fields = ' '.join((title,location,department,compensation))
+    # Treat spaced/punctuated A16 variants as the same keyword.
+    fields = A16.sub('A16',fields)
+    query = A16.sub('A16',test_keyword or '')
+    matches = smart_keyword_matches(fields,query) if query else []
+    if not a16 and not matches: return None
+    item = dict(title=title,authority=department or src['name'],source=src['id'],
+                url=row['url'],grade='A16 erwähnt' if a16 else 'TEST – kein A16-Nachweis',
+                kind='a16' if a16 else 'potential',location=location,
+                deadline=row.get('application_deadline') or None,
+                summary='Vergütung: '+(compensation or 'Nicht angegeben'),
+                location_review=False)
+    if test_keyword: item.update(a16_match=a16,keyword_matches=matches)
+    return item
+
+def scan_bw(src,test_keyword=None):
+    jobs=[]; titles=[]; notes=[]; seen=set(); checked=failed=skipped=duplicates=0
+    expected=None; pages=1; page=1; discovered=0
+    while page<=pages and page<=500:
+        url=src['api']+f'?page={page}'
+        try:
+            data=get(url,json_response=True)
+            meta=data['pagination']; rows=data['listings']
+            if not isinstance(rows,list) or int(meta['page'])!=page:
+                raise ValueError('Unerwartete API-Seite')
+            reported=int(meta['total_pages']); total=int(meta['total_items'])
+            if reported<0 or total<0: raise ValueError('Ungültige API-Gesamtzahl')
+            if expected is not None and (expected!=total or pages!=max(1,reported)):
+                notes.append('API-Gesamtzahl während des Abrufs geändert')
+            expected=total; pages=max(1,reported)
+        except Exception as e:
+            if page==1: raise
+            notes.append(f'API-Seite {page}: {e}')
+            page+=1; continue
+        for row in rows:
+            try:
+                link=row['url']; key=row.get('id') or link
+                if key in seen:
+                    duplicates+=1; continue
+                seen.add(key); discovered+=1
+                parsed=urlsplit(link)
+                if parsed.scheme!='https' or parsed.netloc not in src['hosts'] or not row.get('title'):
+                    raise ValueError('Ungültiger Anzeigentitel oder Link')
+                item=bw_classify(row,src,test_keyword)
+                checked+=1
+                if item: jobs.append(item)
+                else: skipped+=1
+                titles.append(dict(title=row['title'],url=link,outcome='TREFFER' if item else 'kein Treffer'))
+            except Exception as e:
+                failed+=1; notes.append(f'API-Anzeige: {e}')
+        page+=1
+    if page<=pages: notes.append('Sicherheitslimit für API-Seiten erreicht')
+    if expected is not None and discovered!=expected:
+        notes.append(f'Portal meldet {expected} Stellen; {discovered} eindeutige Anzeigen entdeckt')
+    return jobs,dict(id=src['id'],name=src['name'],url=src['url'],
+        status='partial' if notes else 'checked',discovered=discovered,checked=checked,
+        matched=len(jobs),skipped=skipped,failed=failed,duplicates=duplicates,
+        portal_count=expected,titles=titles,notes=list(dict.fromkeys(notes)))
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--test-keyword',help='Stichwortsuche im Titel (ODER, ähnliche Wortformen) einschließlich regulärer A16-Treffer'); parser.add_argument('--source', choices=[s['id'] for s in SOURCES], help='Nur ausgewählte Quelle prüfen'); args=parser.parse_args()

@@ -1,5 +1,5 @@
 import unittest
-from scan import classify, SOURCES,links,normalize,scan_source,bund_title,bund_pagination,BUND_DIRECT
+from scan import bw_classify, classify, SOURCES,links,normalize,scan_source,bund_title,bund_pagination,BUND_DIRECT
 from unittest.mock import patch
 from bs4 import BeautifulSoup
 class Tests(unittest.TestCase):
@@ -10,7 +10,7 @@ class Tests(unittest.TestCase):
   for g in ['A15','E15','A160']:
    self.assertIsNone(classify('Sachbearbeitung',g,s,u))
  def test_location(self):
-  s=SOURCES[-1]; self.assertIsNone(classify('Leitung','A16 Berlin',s,'x')); self.assertEqual(classify('Leitung','A16 Weil am Rhein',s,'x')['kind'],'potential')
+  s=BUND_DIRECT; self.assertIsNone(classify('Leitung','A16 Berlin',s,'x')); self.assertEqual(classify('Leitung','A16 Weil am Rhein',s,'x')['kind'],'potential')
  def test_expired(self):
   self.assertIsNone(classify('Leitung','A16 Bewerbungsfrist: 01.01.2000',SOURCES[0],'x'))
  def test_links(self):
@@ -82,7 +82,7 @@ class Tests(unittest.TestCase):
   base=BUND_DIRECT['url']
   self.assertEqual(list(bund_pagination(p,base,BUND_DIRECT)),[base,base+'?page=1',base+'?page=2'])
  def test_bund_direct_only_combined_and_default(self):
-  src=SOURCES[-1]; base=src['url']; job1='https://www.komm-zur-bundespolizei.de/verstaerkung/job/aa11'; job2='https://www.komm-zur-bundespolizei.de/verstaerkung/job/bb22'
+  src=BUND_DIRECT; base=src['url']; job1='https://www.komm-zur-bundespolizei.de/verstaerkung/job/aa11'; job2='https://www.komm-zur-bundespolizei.de/verstaerkung/job/bb22'
   self.assertIs(src,BUND_DIRECT)
   self.assertEqual(src['hosts'],['www.komm-zur-bundespolizei.de'])
   self.assertEqual(base,'https://www.komm-zur-bundespolizei.de/verstaerkung/stellenmarkt')
@@ -111,5 +111,34 @@ class Tests(unittest.TestCase):
   with patch('scan.get',side_effect=[(listing,'1 offene Stellen'),RuntimeError('Nicht erreichbar')]):
    jobs,status=scan_source(src)
   self.assertEqual((status['discovered'],status['checked'],status['matched'],status['failed']),(1,0,0,1))
+  self.assertEqual(status['status'],'partial')
+
+ def test_bw_structured_matching(self):
+  src=next(s for s in SOURCES if s['id']=='bw')
+  row=dict(id=1,title='Sachbearbeitung',location='Lörrach',department='Polizei',compensation_short='A.16',url=src['url']+'/test',application_deadline='31. Dezember 2027')
+  for grade in ['A16','a 16','A.16','a-16']:
+   self.assertIsNotNone(bw_classify(dict(row,compensation_short=grade),src))
+  self.assertIsNone(bw_classify(dict(row,location='Stuttgart'),src))
+  self.assertIsNone(bw_classify(dict(row,title='Amtsleitung',compensation_short='A15'),src))
+  self.assertIsNone(bw_classify(dict(row,compensation_short='A160'),src))
+  self.assertTrue(bw_classify(row,src,'unrelated')['a16_match'])
+  result=bw_classify(dict(row,location='Stuttgart'),src,'Leiter und Polizei')
+  self.assertFalse(result['a16_match'])
+  self.assertEqual([m['term'] for m in result['keyword_matches']],['Polizei'])
+  self.assertIsNotNone(bw_classify(dict(row,location='Stuttgart'),src,'A16'))
+  self.assertIsNotNone(bw_classify(dict(row,title='Auszubildende',location='Stuttgart'),src,'Ausbildung'))
+ def test_bw_all_pages_and_dedup(self):
+  src=next(s for s in SOURCES if s['id']=='bw')
+  row=dict(id=1,title='Sachbearbeitung',location='Weil am Rhein',department='Polizei',compensation_short='A16',url=src['url']+'/one')
+  other=dict(row,id=2,location='Stuttgart',url=src['url']+'/two')
+  def response(page,rows):
+   return dict(pagination=dict(page=page,total_pages=2,total_items=2),listings=rows)
+  with patch('scan.get',side_effect=[response(1,[row]),response(2,[row,other])]) as fetch:
+   jobs,status=scan_source(src)
+  self.assertEqual([c.args[0] for c in fetch.call_args_list],[src['api']+'?page=1',src['api']+'?page=2'])
+  self.assertEqual((status['discovered'],status['checked'],status['matched'],status['duplicates']),(2,2,1,1))
+  self.assertEqual(status['status'],'checked')
+  with patch('scan.get',side_effect=[response(1,[row]),RuntimeError('Timeout')]):
+   jobs,status=scan_source(src)
   self.assertEqual(status['status'],'partial')
 if __name__=='__main__':unittest.main()
